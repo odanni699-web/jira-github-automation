@@ -1,5 +1,11 @@
-# jira-github-automation
-Automatización de Jira mediante GitHub Actions
+
+name: Integracion Jira
+
+on:
+  push:
+    branches:
+      - '**'
+
 jobs:
   detectar-ticket:
     runs-on: ubuntu-latest
@@ -30,3 +36,4 @@ jobs:
             echo "No se encontró ninguna clave Jira."
             echo "No se modificará ningún ticket."
           fi
+
