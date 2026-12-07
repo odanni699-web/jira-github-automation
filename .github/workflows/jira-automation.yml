@@ -1,5 +1,5 @@
 
-name: Jira Automation
+name: Integracion Jira
 
 on:
   push:
@@ -7,17 +7,6 @@ on:
       - '**'
 
 jobs:
-  update-jira:
-    runs-on: ubuntu-latest
-
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Detect Jira issue
-        run: |
-          echo "Detectando clave del ticket"
-          jobs:
   detectar-ticket:
     runs-on: ubuntu-latest
 
