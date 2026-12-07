@@ -1,0 +1,19 @@
+
+name: Jira Automation
+
+on:
+  push:
+    branches:
+      - '**'
+
+jobs:
+  update-jira:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Detect Jira issue
+        run: |
+          echo "Detectando clave del ticket"
