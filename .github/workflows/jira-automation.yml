@@ -17,9 +17,15 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
+      # ==========================================
+      # 1. DESCARGAR REPOSITORIO
+      # ==========================================
       - name: Descargar repositorio
         uses: actions/checkout@v7
 
+      # ==========================================
+      # 2. OBTENER INFORMACION DEL COMMIT
+      # ==========================================
       - name: Obtener informacion del commit
         env:
           BRANCH: ${{ github.ref_name }}
@@ -33,7 +39,11 @@ jobs:
           echo "Rama: $BRANCH"
           echo "Mensaje: $COMMIT_MESSAGE"
           echo "Autor: $COMMIT_AUTHOR"
-          echo "Enlace: $COMMIT_URL"      
+          echo "Enlace: $COMMIT_URL"
+
+      # ==========================================
+      # 3. DETECTAR CLAVE JIRA
+      # ==========================================
       - name: Detectar clave Jira
         id: detectar
         env:
@@ -41,11 +51,15 @@ jobs:
           COMMIT_MESSAGE: ${{ github.event.head_commit.message || github.event.pull_request.title }}
           PR_BODY: ${{ github.event.pull_request.body }}
         run: |
+          set -euo pipefail
+
           TEXTO="$BRANCH $COMMIT_MESSAGE $PR_BODY"
+
           echo "================================"
           echo "DETECCION DE CLAVE JIRA"
           echo "================================"
-          echo "Texto analizado: $TEXTO"
+          echo "Texto analizado:"
+          echo "$TEXTO"
 
           if [[ "$TEXTO" =~ ([A-Z][A-Z0-9]+-[0-9]+) ]]; then
             JIRA_KEY="${BASH_REMATCH[1]}"
@@ -56,6 +70,9 @@ jobs:
             echo "No se encontro ninguna clave Jira."
           fi
 
+      # ==========================================
+      # 4. CONSULTAR INFORMACION DEL TICKET
+      # ==========================================
       - name: Consultar ticket en Jira
         if: steps.detectar.outputs.jira_key != ''
         env:
@@ -63,8 +80,11 @@ jobs:
           JIRA_EMAIL: ${{ secrets.JIRA_EMAIL }}
           JIRA_API_TOKEN: ${{ secrets.JIRA_API_TOKEN }}
           JIRA_KEY: ${{ steps.detectar.outputs.jira_key }}
-        
         run: |
+          set -euo pipefail
+
+          JIRA_BASE_URL="${JIRA_BASE_URL%/}"
+
           echo "Consultando ticket: $JIRA_KEY"
 
           HTTP_CODE=$(curl --silent --show-error \
@@ -78,7 +98,7 @@ jobs:
 
           if [ "$HTTP_CODE" != "200" ]; then
             echo "ERROR: Jira rechazo la consulta."
-            jq '.' issue.json
+            jq '.' issue.json || cat issue.json
             exit 1
           fi
 
@@ -89,6 +109,9 @@ jobs:
           echo "Resumen: $(jq -r '.fields.summary' issue.json)"
           echo "Estado: $(jq -r '.fields.status.name' issue.json)"
 
+      # ==========================================
+      # 5. PUBLICAR COMENTARIO AUTOMATICO
+      # ==========================================
       - name: Comentar automaticamente en Jira
         if: github.event_name == 'push' && steps.detectar.outputs.jira_key != ''
         env:
@@ -100,6 +123,10 @@ jobs:
           COMMIT_AUTHOR: ${{ github.event.head_commit.author.name }}
           COMMIT_URL: ${{ github.event.head_commit.url }}
         run: |
+          set -euo pipefail
+
+          JIRA_BASE_URL="${JIRA_BASE_URL%/}"
+
           jq -n \
             --arg mensaje "$COMMIT_MESSAGE" \
             --arg autor "$COMMIT_AUTHOR" \
@@ -149,41 +176,32 @@ jobs:
               }
             }' > comment.json
 
-          curl --fail --silent --show-error \
+          HTTP_CODE=$(curl --silent --show-error \
             --request POST \
             --user "$JIRA_EMAIL:$JIRA_API_TOKEN" \
             --header "Accept: application/json" \
             --header "Content-Type: application/json" \
             --data @comment.json \
-            "$JIRA_BASE_URL/rest/api/3/issue/$JIRA_KEY/comment" \
-            --output comment-response.json
+            --output comment-response.json \
+            --write-out "%{http_code}" \
+            "$JIRA_BASE_URL/rest/api/3/issue/$JIRA_KEY/comment")
+
+          if [ "$HTTP_CODE" != "201" ] && [ "$HTTP_CODE" != "200" ]; then
+            echo "ERROR: No se pudo publicar el comentario."
+            echo "Codigo HTTP: $HTTP_CODE"
+            jq '.' comment-response.json || cat comment-response.json
+            exit 1
+          fi
 
           echo "================================"
           echo "COMENTARIO PUBLICADO EN JIRA"
           echo "================================"
           echo "Ticket: $JIRA_KEY"
           echo "Autor: $COMMIT_AUTHOR"
-          echo "Comentario publicado correctamente."
 
-      - name: Consultar transiciones Jira
-        if: steps.detectar.outputs.jira_key != ''
-        env:
-          JIRA_BASE_URL: ${{ secrets.JIRA_BASE_URL }}
-          JIRA_EMAIL: ${{ secrets.JIRA_EMAIL }}
-          JIRA_API_TOKEN: ${{ secrets.JIRA_API_TOKEN }}
-          JIRA_KEY: ${{ steps.detectar.outputs.jira_key }}
-        run: |
-          curl --fail --silent --show-error \
-            --user "$JIRA_EMAIL:$JIRA_API_TOKEN" \
-            --header "Accept: application/json" \
-            "$JIRA_BASE_URL/rest/api/3/issue/$JIRA_KEY/transitions" \
-            --output transitions.json
-
-          echo "================================"
-          echo "TRANSICIONES DISPONIBLES"
-          echo "================================"
-
-          jq -r '.transitions[] | "\(.id) - \(.name) -> \(.to.name)"' transitions.json
+      # ==========================================
+      # 6. MOVER A CODE REVIEW
+      # ==========================================
       - name: Mover Jira a Code Review
         if: github.event_name == 'push' && steps.detectar.outputs.jira_key != ''
         env:
@@ -192,16 +210,110 @@ jobs:
           JIRA_API_TOKEN: ${{ secrets.JIRA_API_TOKEN }}
           JIRA_KEY: ${{ steps.detectar.outputs.jira_key }}
         run: |
-          curl --fail --silent --show-error \
+          set -euo pipefail
+
+          JIRA_BASE_URL="${JIRA_BASE_URL%/}"
+
+          echo "================================"
+          echo "VERIFICANDO ESTADO DEL TICKET"
+          echo "================================"
+          echo "Ticket: $JIRA_KEY"
+
+          # Consultar estado actual
+          HTTP_CODE=$(curl --silent --show-error \
+            --user "$JIRA_EMAIL:$JIRA_API_TOKEN" \
+            --header "Accept: application/json" \
+            --output issue-status.json \
+            --write-out "%{http_code}" \
+            "$JIRA_BASE_URL/rest/api/3/issue/$JIRA_KEY?fields=status")
+
+          if [ "$HTTP_CODE" != "200" ]; then
+            echo "ERROR al consultar el estado."
+            echo "Codigo HTTP: $HTTP_CODE"
+            jq '.' issue-status.json || cat issue-status.json
+            exit 1
+          fi
+
+          CURRENT_STATUS=$(jq -r '.fields.status.name // empty' issue-status.json)
+
+          echo "Estado actual: $CURRENT_STATUS"
+
+          # Evitar repetir una transicion
+          if [ "$CURRENT_STATUS" = "Code Review" ]; then
+            echo "El ticket ya esta en Code Review."
+            echo "No se necesita otra transicion."
+            exit 0
+          fi
+
+          # Solo permitir el movimiento desde In Progress
+          if [ "$CURRENT_STATUS" != "In Progress" ]; then
+            echo "No se realizara la transicion."
+            echo "Estado actual: $CURRENT_STATUS"
+            echo "Se esperaba: In Progress"
+            echo "El ticket permanece sin cambios."
+            exit 0
+          fi
+
+          # Consultar transiciones disponibles
+          HTTP_CODE=$(curl --silent --show-error \
+            --user "$JIRA_EMAIL:$JIRA_API_TOKEN" \
+            --header "Accept: application/json" \
+            --output transitions.json \
+            --write-out "%{http_code}" \
+            "$JIRA_BASE_URL/rest/api/3/issue/$JIRA_KEY/transitions")
+
+          if [ "$HTTP_CODE" != "200" ]; then
+            echo "ERROR al consultar las transiciones."
+            echo "Codigo HTTP: $HTTP_CODE"
+            jq '.' transitions.json || cat transitions.json
+            exit 1
+          fi
+
+          # Buscar la transicion cuyo destino sea Code Review
+          TRANSITION_ID=$(jq -r \
+            '.transitions[] | select(.to.name == "Code Review") | .id' \
+            transitions.json | head -n 1)
+
+          if [ -z "$TRANSITION_ID" ]; then
+            echo "ERROR: No existe una transicion disponible hacia Code Review."
+            echo "Transiciones disponibles:"
+            jq -r '.transitions[] | "\(.id) - \(.name) -> \(.to.name)"' transitions.json
+            exit 1
+          fi
+
+          echo "Transicion encontrada: $TRANSITION_ID"
+
+          # Crear JSON de la transicion
+          jq -n --arg id "$TRANSITION_ID" \
+            '{transition: {id: $id}}' > transition.json
+
+          # Ejecutar transicion
+          HTTP_CODE=$(curl --silent --show-error \
             --user "$JIRA_EMAIL:$JIRA_API_TOKEN" \
             --header "Accept: application/json" \
             --header "Content-Type: application/json" \
             --request POST \
-            --data '{"transition":{"id":"2"}}' \
-            "$JIRA_BASE_URL/rest/api/3/issue/$JIRA_KEY/transitions"
+            --data @transition.json \
+            --output transition-response.json \
+            --write-out "%{http_code}" \
+            "$JIRA_BASE_URL/rest/api/3/issue/$JIRA_KEY/transitions")
 
-          echo "Jira movido a Code Review: $JIRA_KEY"
+          if [ "$HTTP_CODE" != "204" ] && [ "$HTTP_CODE" != "200" ]; then
+            echo "ERROR: No se pudo mover el ticket a Code Review."
+            echo "Codigo HTTP: $HTTP_CODE"
+            jq '.' transition-response.json || cat transition-response.json
+            exit 1
+          fi
 
+          echo "================================"
+          echo "TICKET MOVIDO A CODE REVIEW"
+          echo "================================"
+          echo "Ticket: $JIRA_KEY"
+          echo "Transicion: $TRANSITION_ID"
+
+      # ==========================================
+      # 7. MOVER A DONE DESPUES DE MERGE
+      # ==========================================
       - name: Mover Jira a Done
         if: github.event_name == 'pull_request' && github.event.action == 'closed' && github.event.pull_request.merged == true && github.event.pull_request.base.ref == 'main' && steps.detectar.outputs.jira_key != ''
         env:
@@ -210,16 +322,102 @@ jobs:
           JIRA_API_TOKEN: ${{ secrets.JIRA_API_TOKEN }}
           JIRA_KEY: ${{ steps.detectar.outputs.jira_key }}
         run: |
-          echo "================================"
-          echo "MOVIENDO TICKET JIRA A DONE"
-          echo "================================"
+          set -euo pipefail
 
-          curl --fail --silent --show-error \
+          JIRA_BASE_URL="${JIRA_BASE_URL%/}"
+
+          echo "================================"
+          echo "VERIFICANDO ESTADO PARA DONE"
+          echo "================================"
+          echo "Ticket: $JIRA_KEY"
+
+          # Consultar estado actual
+          HTTP_CODE=$(curl --silent --show-error \
+            --user "$JIRA_EMAIL:$JIRA_API_TOKEN" \
+            --header "Accept: application/json" \
+            --output issue-status.json \
+            --write-out "%{http_code}" \
+            "$JIRA_BASE_URL/rest/api/3/issue/$JIRA_KEY?fields=status")
+
+          if [ "$HTTP_CODE" != "200" ]; then
+            echo "ERROR al consultar el estado."
+            echo "Codigo HTTP: $HTTP_CODE"
+            jq '.' issue-status.json || cat issue-status.json
+            exit 1
+          fi
+
+          CURRENT_STATUS=$(jq -r '.fields.status.name // empty' issue-status.json)
+
+          echo "Estado actual: $CURRENT_STATUS"
+
+          # Evitar repetir una transicion
+          if [ "$CURRENT_STATUS" = "Done" ]; then
+            echo "El ticket ya esta en Done."
+            echo "No se necesita otra transicion."
+            exit 0
+          fi
+
+          # Solo permitir Done desde Code Review
+          if [ "$CURRENT_STATUS" != "Code Review" ]; then
+            echo "ERROR: El ticket no esta en Code Review."
+            echo "Estado actual: $CURRENT_STATUS"
+            echo "No se movera automaticamente a Done."
+            exit 1
+          fi
+
+          # Consultar transiciones disponibles
+          HTTP_CODE=$(curl --silent --show-error \
+            --user "$JIRA_EMAIL:$JIRA_API_TOKEN" \
+            --header "Accept: application/json" \
+            --output transitions.json \
+            --write-out "%{http_code}" \
+            "$JIRA_BASE_URL/rest/api/3/issue/$JIRA_KEY/transitions")
+
+          if [ "$HTTP_CODE" != "200" ]; then
+            echo "ERROR al consultar las transiciones."
+            echo "Codigo HTTP: $HTTP_CODE"
+            jq '.' transitions.json || cat transitions.json
+            exit 1
+          fi
+
+          # Buscar automaticamente la transicion hacia Done
+          TRANSITION_ID=$(jq -r \
+            '.transitions[] | select(.to.name == "Done") | .id' \
+            transitions.json | head -n 1)
+
+          if [ -z "$TRANSITION_ID" ]; then
+            echo "ERROR: No existe una transicion disponible hacia Done."
+            echo "Transiciones disponibles:"
+            jq -r '.transitions[] | "\(.id) - \(.name) -> \(.to.name)"' transitions.json
+            exit 1
+          fi
+
+          echo "Transicion encontrada: $TRANSITION_ID"
+
+          # Crear JSON
+          jq -n --arg id "$TRANSITION_ID" \
+            '{transition: {id: $id}}' > transition.json
+
+          # Ejecutar transicion
+          HTTP_CODE=$(curl --silent --show-error \
             --user "$JIRA_EMAIL:$JIRA_API_TOKEN" \
             --header "Accept: application/json" \
             --header "Content-Type: application/json" \
             --request POST \
-            --data '{"transition":{"id":"31"}}' \
-            "$JIRA_BASE_URL/rest/api/3/issue/$JIRA_KEY/transitions"
+            --data @transition.json \
+            --output transition-response.json \
+            --write-out "%{http_code}" \
+            "$JIRA_BASE_URL/rest/api/3/issue/$JIRA_KEY/transitions")
 
-          echo "Ticket $JIRA_KEY movido a Done correctamente."
+          if [ "$HTTP_CODE" != "204" ] && [ "$HTTP_CODE" != "200" ]; then
+            echo "ERROR: No se pudo mover el ticket a Done."
+            echo "Codigo HTTP: $HTTP_CODE"
+            jq '.' transition-response.json || cat transition-response.json
+            exit 1
+          fi
+
+          echo "================================"
+          echo "TICKET MOVIDO A DONE"
+          echo "================================"
+          echo "Ticket: $JIRA_KEY"
+          echo "Transicion: $TRANSITION_ID"
