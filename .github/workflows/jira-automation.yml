@@ -14,25 +14,55 @@ jobs:
       - name: Obtener codigo del repositorio
         uses: actions/checkout@v4
 
+
       - name: Detectar clave Jira
-        shell: bash
+        id: detectar
+        env:
+          BRANCH: ${{ github.head_ref || github.ref_name }}
+          COMMIT_MESSAGE: ${{ github.event.head_commit.message || github.event.pull_request.title }}
+          PR_TITLE: ${{ github.event.pull_request.title }}
+          PR_BODY: ${{ github.event.pull_request.body }}
+          PR_HEAD_REF: ${{ github.event.pull_request.head.ref }}
         run: |
-          BRANCH="${GITHUB_HEAD_REF:-${GITHUB_REF_NAME}}"
-          COMMIT="${{ github.event.head_commit.message }}"
+          set -euo pipefail
 
-          echo "Rama actual: $BRANCH"
-          echo "Mensaje del commit: $COMMIT"
+          echo "================================"
+          echo "DETECCION DE CLAVE JIRA"
+          echo "================================"
 
-          JIRA_KEY=$(echo "$BRANCH" | grep -oE '[A-Z][A-Z0-9]+-[0-9]+' | head -n 1)
+          JIRA_KEY=""
 
-          if [ -z "$JIRA_KEY" ]; then
-            JIRA_KEY=$(echo "$COMMIT" | grep -oE '[A-Z][A-Z0-9]+-[0-9]+' | head -n 1)
+          # 1. Buscar primero en el titulo del Pull Request
+          if [[ "$PR_TITLE" =~ ([A-Z][A-Z0-9]+-[0-9]+) ]]; then
+            JIRA_KEY="${BASH_REMATCH[1]}"
+          fi
+
+          # 2. Buscar en la descripcion del Pull Request
+          if [ -z "$JIRA_KEY" ] && [[ "$PR_BODY" =~ ([A-Z][A-Z0-9]+-[0-9]+) ]]; then
+            JIRA_KEY="${BASH_REMATCH[1]}"
+          fi
+
+          # 3. Buscar en el mensaje del commit
+          if [ -z "$JIRA_KEY" ] && [[ "$COMMIT_MESSAGE" =~ ([A-Z][A-Z0-9]+-[0-9]+) ]]; then
+            JIRA_KEY="${BASH_REMATCH[1]}"
+          fi
+
+          # 4. Buscar en el nombre de la rama de origen
+          if [ -z "$JIRA_KEY" ] && [[ "$PR_HEAD_REF" =~ ([A-Z][A-Z0-9]+-[0-9]+) ]]; then
+            JIRA_KEY="${BASH_REMATCH[1]}"
+          fi
+
+          # 5. Buscar en la rama actual
+          if [ -z "$JIRA_KEY" ] && [[ "$BRANCH" =~ ([A-Z][A-Z0-9]+-[0-9]+) ]]; then
+            JIRA_KEY="${BASH_REMATCH[1]}"
           fi
 
           if [ -n "$JIRA_KEY" ]; then
-            echo "Clave Jira encontrada: $JIRA_KEY"
             echo "jira_key=$JIRA_KEY" >> "$GITHUB_OUTPUT"
+            echo "Clave Jira encontrada: $JIRA_KEY"
           else
-            echo "No se encontró ninguna clave Jira."
-            echo "No se modificará ningún ticket."
+            echo "jira_key=" >> "$GITHUB_OUTPUT"
+            echo "No se encontro ninguna clave Jira."
+            echo "No se modificara ningun ticket."
           fi
+
