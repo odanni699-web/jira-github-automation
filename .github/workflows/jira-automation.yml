@@ -3,6 +3,10 @@ name: Automatizacion Jira
 
 on:
   push:
+  pull_request:
+    types: [closed]
+    branches:
+      - main
 
 permissions:
   contents: read
@@ -34,10 +38,11 @@ jobs:
       - name: Detectar clave Jira
         id: detectar
         env:
-          BRANCH: ${{ github.ref_name }}
-          COMMIT_MESSAGE: ${{ github.event.head_commit.message }}
+          BRANCH: ${{ github.head_ref || github.ref_name }}
+          COMMIT_MESSAGE: ${{ github.event.head_commit.message || github.event.pull_request.title }}
+          PR_BODY: ${{ github.event.pull_request.body }}
         run: |
-          TEXTO="$BRANCH $COMMIT_MESSAGE"
+         TEXTO="$BRANCH $COMMIT_MESSAGE $PR_BODY"
 
           if [[ "$TEXTO" =~ ([A-Z][A-Z0-9]+-[0-9]+) ]]; then
             JIRA_KEY="${BASH_REMATCH[1]}"
@@ -70,7 +75,7 @@ jobs:
           echo "Estado: $(jq -r '.fields.status.name' issue.json)"
 
       - name: Comentar automaticamente en Jira
-        if: steps.detectar.outputs.jira_key != ''
+        if: github.event_name == 'push' && steps.detectar.outputs.jira_key != ''
         env:
           JIRA_BASE_URL: ${{ secrets.JIRA_BASE_URL }}
           JIRA_EMAIL: ${{ secrets.JIRA_EMAIL }}
@@ -165,7 +170,7 @@ jobs:
 
           jq -r '.transitions[] | "\(.id) - \(.name) -> \(.to.name)"' transitions.json
       - name: Mover Jira a Code Review
-        if: steps.detectar.outputs.jira_key != ''
+        if: github.event_name == 'push' && steps.detectar.outputs.jira_key != ''
         env:
           JIRA_BASE_URL: ${{ secrets.JIRA_BASE_URL }}
           JIRA_EMAIL: ${{ secrets.JIRA_EMAIL }}
@@ -181,3 +186,25 @@ jobs:
             "$JIRA_BASE_URL/rest/api/3/issue/$JIRA_KEY/transitions"
 
           echo "Jira movido a Code Review: $JIRA_KEY"
+
+      - name: Mover Jira a Done
+        if: github.event_name == 'pull_request' && github.event.action == 'closed' && github.event.pull_request.merged == true && github.event.pull_request.base.ref == 'main' && steps.detectar.outputs.jira_key != ''
+        env:
+          JIRA_BASE_URL: ${{ secrets.JIRA_BASE_URL }}
+          JIRA_EMAIL: ${{ secrets.JIRA_EMAIL }}
+          JIRA_API_TOKEN: ${{ secrets.JIRA_API_TOKEN }}
+          JIRA_KEY: ${{ steps.detectar.outputs.jira_key }}
+        run: |
+          echo "================================"
+          echo "MOVIENDO TICKET JIRA A DONE"
+          echo "================================"
+
+          curl --fail --silent --show-error \
+            --user "$JIRA_EMAIL:$JIRA_API_TOKEN" \
+            --header "Accept: application/json" \
+            --header "Content-Type: application/json" \
+            --request POST \
+            --data '{"transition":{"id":"31"}}' \
+            "$JIRA_BASE_URL/rest/api/3/issue/$JIRA_KEY/transitions"
+
+          echo "Ticket $JIRA_KEY movido a Done correctamente."
