@@ -33,8 +33,7 @@ jobs:
           echo "Rama: $BRANCH"
           echo "Mensaje: $COMMIT_MESSAGE"
           echo "Autor: $COMMIT_AUTHOR"
-          echo "Enlace: $COMMIT_URL"
-
+          echo "Enlace: $COMMIT_URL"      
       - name: Detectar clave Jira
         id: detectar
         env:
@@ -42,7 +41,11 @@ jobs:
           COMMIT_MESSAGE: ${{ github.event.head_commit.message || github.event.pull_request.title }}
           PR_BODY: ${{ github.event.pull_request.body }}
         run: |
-         TEXTO="$BRANCH $COMMIT_MESSAGE $PR_BODY"
+          TEXTO="$BRANCH $COMMIT_MESSAGE $PR_BODY"
+          echo "================================"
+          echo "DETECCION DE CLAVE JIRA"
+          echo "================================"
+          echo "Texto analizado: $TEXTO"
 
           if [[ "$TEXTO" =~ ([A-Z][A-Z0-9]+-[0-9]+) ]]; then
             JIRA_KEY="${BASH_REMATCH[1]}"
@@ -60,12 +63,24 @@ jobs:
           JIRA_EMAIL: ${{ secrets.JIRA_EMAIL }}
           JIRA_API_TOKEN: ${{ secrets.JIRA_API_TOKEN }}
           JIRA_KEY: ${{ steps.detectar.outputs.jira_key }}
+        
         run: |
-          curl --fail --silent --show-error \
+          echo "Consultando ticket: $JIRA_KEY"
+
+          HTTP_CODE=$(curl --silent --show-error \
             --user "$JIRA_EMAIL:$JIRA_API_TOKEN" \
             --header "Accept: application/json" \
-            "$JIRA_BASE_URL/rest/api/3/issue/$JIRA_KEY?fields=summary,status" \
-            --output issue.json
+            --output issue.json \
+            --write-out "%{http_code}" \
+            "$JIRA_BASE_URL/rest/api/3/issue/$JIRA_KEY?fields=summary,status")
+
+          echo "Codigo HTTP: $HTTP_CODE"
+
+          if [ "$HTTP_CODE" != "200" ]; then
+            echo "ERROR: Jira rechazo la consulta."
+            jq '.' issue.json
+            exit 1
+          fi
 
           echo "================================"
           echo "INFORMACION DEL TICKET JIRA"
