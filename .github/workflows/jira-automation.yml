@@ -144,3 +144,23 @@ jobs:
           echo "Ticket: $JIRA_KEY"
           echo "Autor: $COMMIT_AUTHOR"
           echo "Comentario publicado correctamente."
+
+      - name: Consultar transiciones Jira
+        if: steps.detectar.outputs.jira_key != ''
+        env:
+          JIRA_BASE_URL: ${{ secrets.JIRA_BASE_URL }}
+          JIRA_EMAIL: ${{ secrets.JIRA_EMAIL }}
+          JIRA_API_TOKEN: ${{ secrets.JIRA_API_TOKEN }}
+          JIRA_KEY: ${{ steps.detectar.outputs.jira_key }}
+        run: |
+          curl --fail --silent --show-error \
+            --user "$JIRA_EMAIL:$JIRA_API_TOKEN" \
+            --header "Accept: application/json" \
+            "$JIRA_BASE_URL/rest/api/3/issue/$JIRA_KEY/transitions" \
+            --output transitions.json
+
+          echo "================================"
+          echo "TRANSICIONES DISPONIBLES"
+          echo "================================"
+
+          jq -r '.transitions[] | "\(.id) - \(.name) -> \(.to.name)"' transitions.json
