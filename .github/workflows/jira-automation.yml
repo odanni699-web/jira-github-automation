@@ -164,3 +164,20 @@ jobs:
           echo "================================"
 
           jq -r '.transitions[] | "\(.id) - \(.name) -> \(.to.name)"' transitions.json
+      - name: Mover Jira a Code Review
+        if: steps.detectar.outputs.jira_key != ''
+        env:
+          JIRA_BASE_URL: ${{ secrets.JIRA_BASE_URL }}
+          JIRA_EMAIL: ${{ secrets.JIRA_EMAIL }}
+          JIRA_API_TOKEN: ${{ secrets.JIRA_API_TOKEN }}
+          JIRA_KEY: ${{ steps.detectar.outputs.jira_key }}
+        run: |
+          curl --fail --silent --show-error \
+            --user "$JIRA_EMAIL:$JIRA_API_TOKEN" \
+            --header "Accept: application/json" \
+            --header "Content-Type: application/json" \
+            --request POST \
+            --data '{"transition":{"id":"2"}}' \
+            "$JIRA_BASE_URL/rest/api/3/issue/$JIRA_KEY/transitions"
+
+          echo "Jira movido a Code Review: $JIRA_KEY"
