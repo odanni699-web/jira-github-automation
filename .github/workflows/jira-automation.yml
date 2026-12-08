@@ -30,3 +30,20 @@ jobs:
           echo "Mensaje: $COMMIT_MESSAGE"
           echo "Autor: $COMMIT_AUTHOR"
           echo "Enlace: $COMMIT_URL"
+
+      - name: Detectar clave Jira
+        id: detectar
+        env:
+          BRANCH: ${{ github.ref_name }}
+          COMMIT_MESSAGE: ${{ github.event.head_commit.message }}
+        run: |
+          TEXTO="$BRANCH $COMMIT_MESSAGE"
+
+          if [[ "$TEXTO" =~ ([A-Z][A-Z0-9]+-[0-9]+) ]]; then
+            JIRA_KEY="${BASH_REMATCH[1]}"
+            echo "jira_key=$JIRA_KEY" >> "$GITHUB_OUTPUT"
+            echo "Clave Jira detectada: $JIRA_KEY"
+          else
+            echo "jira_key=" >> "$GITHUB_OUTPUT"
+            echo "No se encontro ninguna clave Jira."
+          fi
